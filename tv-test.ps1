@@ -59,8 +59,9 @@ foreach ($m in 'powerControl','getTVStates','getVideoStates','backlightControl',
 
 # 4. Brightness test: dim to 5 for 5 seconds, then restore
 $orig = $null
-try { $orig = [int](((Rpc $ip 'backlightControl' $null $tok 10) | ConvertFrom-Json).result.backlight) } catch {}
-if ($orig -ne $null) {
+try { $orig = ((Rpc $ip 'backlightControl' $null $tok 10) | ConvertFrom-Json).result.backlight } catch {}
+if ($null -ne $orig -and "$orig" -match '^\d+$') {
+  $orig = [int]$orig
   Write-Host "Brightness now: $orig. Dimming to 5 for 5 seconds..." -ForegroundColor Cyan
   Write-Host (Rpc $ip 'backlightControl' @{ backlight = 5 } $tok 10)
   Start-Sleep -Seconds 5
