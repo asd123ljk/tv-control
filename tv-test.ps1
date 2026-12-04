@@ -3,10 +3,10 @@
 # Finds the TV, pairs once (press Allow on the TV), checks what it supports,
 # dims to 5 for 5 seconds, then puts your brightness back.
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-if (-not ('TvTrustAll' -as [type])) {
-  Add-Type 'using System.Net.Security; using System.Security.Cryptography.X509Certificates; public static class TvTrustAll { public static bool Ok(object s, X509Certificate c, X509Chain ch, SslPolicyErrors e) { return true; } }'
+if (-not ('TvTrust2' -as [type])) {
+  Add-Type 'using System.Net; public static class TvTrust2 { public static void Enable() { ServicePointManager.ServerCertificateValidationCallback = delegate { return true; }; } }'
 }
-[Net.ServicePointManager]::ServerCertificateValidationCallback = [Net.Security.RemoteCertificateValidationCallback][TvTrustAll]::Ok
+[TvTrust2]::Enable()
 $dir = Join-Path $env:USERPROFILE 'tv-control'
 New-Item -ItemType Directory -Force -Path $dir | Out-Null
 $tokFile = Join-Path $dir 'token.txt'
@@ -24,21 +24,32 @@ function Rpc($ip, $method, $params, $tok, $timeout) {
   try { return (Invoke-WebRequest @q).Content } catch { return "FAILED: $($_.Exception.Message)" }
 }
 
-# 1. Find the TV (anything answering on port 1516 on this network)
+# 1. Find Samsung TVs (port 8001 = normal Samsung remote, port 1516 = IP Remote)
 Write-Host 'Looking for the TV...' -ForegroundColor Cyan
-$found = @()
+$hits = @{}
 $mine = Get-NetIPAddress -AddressFamily IPv4 | Where-Object { $_.IPAddress -notlike '127.*' -and $_.IPAddress -notlike '169.254.*' }
 foreach ($a in $mine) {
+  Write-Host "  This PC: $($a.IPAddress) on $($a.InterfaceAlias)"
   $pre = ($a.IPAddress -split '\.')[0..2] -join '.'
-  $probes = foreach ($n in 1..254) { $c = New-Object Net.Sockets.TcpClient; [pscustomobject]@{ Ip = "$pre.$n"; C = $c; T = $c.ConnectAsync("$pre.$n", 1516) } }
-  Start-Sleep -Milliseconds 2000
-  foreach ($x in $probes) { if ($x.T.Status -eq 'RanToCompletion') { $found += $x.Ip }; $x.C.Close() }
+  $probes = foreach ($n in 1..254) { foreach ($port in 8001, 1516) {
+    $c = New-Object Net.Sockets.TcpClient
+    [pscustomobject]@{ Ip = "$pre.$n"; Port = $port; C = $c; T = $c.ConnectAsync("$pre.$n", $port) } } }
+  Start-Sleep -Milliseconds 3000
+  foreach ($x in $probes) {
+    if ($x.T.Status -eq 'RanToCompletion') { if (-not $hits[$x.Ip]) { $hits[$x.Ip] = @() }; $hits[$x.Ip] += $x.Port }
+    $x.C.Close()
+  }
 }
-if (-not $found) { Write-Host 'No TV found. Is it on, and is IP Remote turned on?' -ForegroundColor Red; return }
-$ip = $found[0]
-$model = ''
-try { $model = (Invoke-RestMethod "http://${ip}:8001/api/v2/" -TimeoutSec 3).device.modelName } catch {}
-Write-Host "TV found at $ip $model (all matches: $($found -join ', '))" -ForegroundColor Green
+$ip = $null
+foreach ($h in $hits.Keys) {
+  $model = ''
+  if ($hits[$h] -contains 8001) { try { $model = (Invoke-RestMethod "http://${h}:8001/api/v2/" -TimeoutSec 3).device.modelName } catch {} }
+  Write-Host "  Found $h  model: $model  open ports: $($hits[$h] -join ', ')"
+  if ($hits[$h] -contains 1516) { $ip = $h }
+}
+if (-not $hits.Count) { Write-Host 'No Samsung TV found on this network. Is the TV on, and is the PC on the same network?' -ForegroundColor Red; return }
+if (-not $ip) { Write-Host 'TV found, but IP Remote (port 1516) is closed. Turn the TV fully off and on again, then rerun.' -ForegroundColor Red; return }
+Write-Host "Using TV at $ip" -ForegroundColor Green
 
 # 2. Pair once
 $tok = if (Test-Path $tokFile) { (Get-Content $tokFile -Raw).Trim() } else { '' }
