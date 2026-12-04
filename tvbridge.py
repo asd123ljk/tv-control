@@ -354,11 +354,15 @@ class TVCycle(Accessory):
 
     category = CATEGORY_SWITCH
 
-    def __init__(self, driver, name, controller):
+    def __init__(self, driver, name, controller, write_only=False):
         super().__init__(driver, name)
         self.controller = controller
         serv = self.add_preload_service("Switch")
         self.char_on = serv.configure_char("On", value=False, setter_callback=self.pressed)
+        if write_only:
+            # Apple Home can't read this switch, so it can never decide a scene
+            # using it is "already on" and skip the next press.
+            self.char_on.override_properties(properties={"Permissions": ["pw"]})
 
     def pressed(self, value):
         if not value:
@@ -412,6 +416,7 @@ def main():
     bridge = Bridge(driver, "TV Control")
     bridge.add_accessory(TVBrightness(driver, "TV Brightness", controller))
     bridge.add_accessory(TVCycle(driver, "TV Brightness Step", controller))
+    bridge.add_accessory(TVCycle(driver, "TV Step B", controller, write_only=True))
     driver.add_accessory(accessory=bridge)
 
     threading.Thread(target=controller.run_forever, daemon=True).start()
