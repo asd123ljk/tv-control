@@ -31,7 +31,7 @@ $mine = Get-NetIPAddress -AddressFamily IPv4 | Where-Object { $_.IPAddress -notl
 foreach ($a in $mine) {
   Write-Host "  This PC: $($a.IPAddress) on $($a.InterfaceAlias)"
   $pre = ($a.IPAddress -split '\.')[0..2] -join '.'
-  $probes = foreach ($n in 1..254) { foreach ($port in 8001, 1516) {
+  $probes = foreach ($n in 1..254) { foreach ($port in 8001, 8002, 1516) {
     $c = New-Object Net.Sockets.TcpClient
     [pscustomobject]@{ Ip = "$pre.$n"; Port = $port; C = $c; T = $c.ConnectAsync("$pre.$n", $port) } } }
   Start-Sleep -Milliseconds 3000
@@ -45,7 +45,7 @@ foreach ($h in $hits.Keys) {
   $model = ''
   if ($hits[$h] -contains 8001) { try { $model = (Invoke-RestMethod "http://${h}:8001/api/v2/" -TimeoutSec 3).device.modelName } catch {} }
   Write-Host "  Found $h  model: $model  open ports: $($hits[$h] -join ', ')"
-  if ($hits[$h] -contains 1516) { $ip = $h }
+  if ($hits[$h] -contains 1516 -and (-not $ip -or $model -match "S9")) { $ip = $h }
 }
 if (-not $hits.Count) { Write-Host 'No Samsung TV found on this network. Is the TV on, and is the PC on the same network?' -ForegroundColor Red; return }
 if (-not $ip) { Write-Host 'TV found, but IP Remote (port 1516) is closed. Turn the TV fully off and on again, then rerun.' -ForegroundColor Red; return }
