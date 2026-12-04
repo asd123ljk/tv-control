@@ -9,6 +9,9 @@ Runs in the background on the PC. Shows up in Apple Home as a light called
     Max   100%   -> TV 50
     Turning the light off also means Night (TV 0).
 
+A second accessory, "TV Brightness Step", is a button: each press goes
+Night -> Dim -> Normal -> Max -> Night. Put it in one scene for the Apple TV.
+
 What it does by itself:
   * Samsung saves brightness per picture mode (SDR, HDR, game...). When the
     TV switches mode, the level you last chose is applied to the new mode,
@@ -34,7 +37,7 @@ from datetime import datetime
 
 from pyhap.accessory import Accessory, Bridge
 from pyhap.accessory_driver import AccessoryDriver
-from pyhap.const import CATEGORY_LIGHTBULB
+from pyhap.const import CATEGORY_LIGHTBULB, CATEGORY_SWITCH
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 TV_PORT = 1516
@@ -216,6 +219,18 @@ class Controller:
             self.request = int(level)
         self.wake.set()
 
+    def cycle(self):
+        """Next step up: Night -> Dim -> Normal -> Max -> Night."""
+        steps = sorted(set(int(v) for v in self.cfg["levels"].values()))
+        with self.req_lock:
+            current = self.request if self.request is not None else self.chosen
+            if current is None:
+                current = steps[0]
+            nxt = next((s for s in steps if s > current), steps[0])
+            self.request = nxt
+        log.info("cycle %s -> %s", current, nxt)
+        self.wake.set()
+
     def _choose(self, level, why):
         if level != self.chosen:
             log.info("level -> %s (%s)", level, why)
@@ -334,6 +349,25 @@ class TVBrightness(Accessory):
         self.char_pct.set_value(level_to_pct(level))
 
 
+class TVCycle(Accessory):
+    """A button: each press moves the TV to the next brightness step."""
+
+    category = CATEGORY_SWITCH
+
+    def __init__(self, driver, name, controller):
+        super().__init__(driver, name)
+        self.controller = controller
+        serv = self.add_preload_service("Switch")
+        self.char_on = serv.configure_char("On", value=False, setter_callback=self.pressed)
+
+    def pressed(self, value):
+        if not value:
+            return
+        self.controller.cycle()
+        # Flip back off so the next press (or scene run) works again.
+        self.driver.loop.call_later(1.0, self.char_on.set_value, False)
+
+
 def lan_address(tv_ip):
     """The PC's own address on the TV's network (not the VPN one)."""
     s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -372,6 +406,7 @@ def main():
     )
     bridge = Bridge(driver, "TV Control")
     bridge.add_accessory(TVBrightness(driver, "TV Brightness", controller))
+    bridge.add_accessory(TVCycle(driver, "TV Brightness Step", controller))
     driver.add_accessory(accessory=bridge)
 
     threading.Thread(target=controller.run_forever, daemon=True).start()
