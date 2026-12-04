@@ -9,8 +9,10 @@ Runs in the background on the PC. Shows up in Apple Home as a light called
     Max   100%   -> TV 50
     Turning the light off also means Night (TV 0).
 
-A second accessory, "TV Brightness Step", is a button: each press goes
-Night -> Dim -> Normal -> Max -> Night. Put it in one scene for the Apple TV.
+Two ways to step Night -> Dim -> Normal -> Max -> Night:
+  * press mute twice on the Apple TV (or Samsung) remote: mute, then unmute
+    within 3 seconds. Sound only cuts for a moment.
+  * the "TV Brightness Step" button in Apple Home (one tap per step).
 
 What it does by itself:
   * Samsung saves brightness per picture mode (SDR, HDR, game...). When the
@@ -49,6 +51,7 @@ DEFAULT_CONFIG = {
     "homekit_port": 51826,
     "levels": {"night": 0, "dim": 10, "normal": 35, "max": 50},
     "night_hours": {"enabled": True, "start": "23:00", "end": "07:00"},
+    "mute_step": {"enabled": True, "within_seconds": 3},
 }
 
 log = logging.getLogger("tvbridge")
@@ -302,6 +305,42 @@ class Controller:
             if self.on_change:
                 self.on_change(level)
 
+    def watch_mute(self):
+        """Mute then unmute within a few seconds (e.g. press mute twice on the
+        Apple TV remote) = one brightness step."""
+        opts = self.cfg["mute_step"]
+        if not opts.get("enabled"):
+            return
+        window = float(opts.get("within_seconds", 3))
+        last = None
+        muted_at = None
+        failures = 0
+        while True:
+            time.sleep(0.1)  # quick enough to catch a fast double press
+            if not self.was_on:
+                last = muted_at = None
+                continue
+            try:
+                muted = self.tv.call("muteControl", timeout=2).get("mute") == "muteOn"
+                failures = 0
+            except TVError as e:
+                failures += 1
+                if failures == 20:
+                    log.warning("mute watch: TV keeps refusing (%s)", e)
+                time.sleep(1)
+                continue
+            if last is not None and muted != last:
+                now = time.monotonic()
+                if muted:
+                    muted_at = now
+                elif muted_at is not None and now - muted_at <= window:
+                    log.info("mute pressed twice: next step")
+                    self.cycle()
+                    muted_at = None
+                else:
+                    muted_at = None
+            last = muted
+
     def run_forever(self):
         while True:
             try:
@@ -354,15 +393,11 @@ class TVCycle(Accessory):
 
     category = CATEGORY_SWITCH
 
-    def __init__(self, driver, name, controller, write_only=False):
+    def __init__(self, driver, name, controller):
         super().__init__(driver, name)
         self.controller = controller
         serv = self.add_preload_service("Switch")
         self.char_on = serv.configure_char("On", value=False, setter_callback=self.pressed)
-        if write_only:
-            # Apple Home can't read this switch, so it can never decide a scene
-            # using it is "already on" and skip the next press.
-            self.char_on.override_properties(properties={"Permissions": ["pw"]})
 
     def pressed(self, value):
         if not value:
@@ -416,10 +451,10 @@ def main():
     bridge = Bridge(driver, "TV Control")
     bridge.add_accessory(TVBrightness(driver, "TV Brightness", controller))
     bridge.add_accessory(TVCycle(driver, "TV Brightness Step", controller))
-    bridge.add_accessory(TVCycle(driver, "TV Step B", controller, write_only=True))
     driver.add_accessory(accessory=bridge)
 
     threading.Thread(target=controller.run_forever, daemon=True).start()
+    threading.Thread(target=controller.watch_mute, daemon=True).start()
     log.info("started on %s:%s, TV at %s, pairing code %s",
              address, cfg["homekit_port"], cfg["tv_ip"], cfg["pincode"])
     driver.start()
