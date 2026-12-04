@@ -364,8 +364,13 @@ class TVCycle(Accessory):
         if not value:
             return
         self.controller.cycle()
-        # Flip back off so the next press (or scene run) works again.
-        self.driver.loop.call_later(1.0, self.char_on.set_value, False)
+        # Flip back off almost at once, and tell Apple Home immediately (no
+        # 0.5 s batching), so a quick second press is not seen as "already on".
+        self.driver.loop.call_later(0.1, self._reset)
+
+    def _reset(self):
+        self.char_on.set_value(False, should_notify=False)
+        self.publish(False, self.char_on, None, True)
 
 
 def lan_address(tv_ip):
